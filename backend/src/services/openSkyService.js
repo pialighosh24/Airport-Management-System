@@ -14,15 +14,22 @@
 
 const OPENSKY_API_URL = 'https://opensky-network.org/api/states/all';
 
-// In-memory cache to respect OpenSky rate limits (10s anonymous rate limit)
-let cachedData = null;
-let lastFetchTimestamp = 0;
+// In-memory cache keyed by airspace preset to respect OpenSky rate limits (10s anonymous rate limit)
+const presetCache = new Map();
 const CACHE_TTL_MS = 15000; // 15 seconds cache
 
 /**
  * Standard preset bounding boxes for busy airspace
  */
 const AIRSPACE_PRESETS = {
+  // India & Nearby South Asia Airspace
+  india: {
+    lamin: 5.0000,
+    lomin: 58.0000,
+    lamax: 37.5000,
+    lomax: 100.0000,
+    name: 'India & Nearby Airspace',
+  },
   // Central/Western Europe (Switzerland, Germany, France, Austria, N. Italy)
   europe: {
     lamin: 45.8389,
@@ -221,11 +228,20 @@ function transformOpenSkyState(state, retrievalTimestamp) {
   };
 }
 
+function sliceLiveResponse(result, limit) {
+  const sliced = Array.isArray(result.data) ? result.data.slice(0, limit) : [];
+  return {
+    ...result,
+    count: sliced.length,
+    data: sliced,
+  };
+}
+
 /**
  * Fetch live aircraft states from OpenSky Network
  * 
  * @param {Object} options
- * @param {string} [options.preset] Airspace preset ('europe' | 'us_east' | 'all')
+ * @param {string} [options.preset] Airspace preset ('india' | 'europe' | 'us_east' | 'all')
  * @param {number} [options.limit] Maximum aircraft to return (default 40)
  * @param {boolean} [options.forceRefresh] Force refresh bypassing cache
  * @returns {Promise<Object>} Processed aircraft telemetry list and metadata
@@ -237,13 +253,17 @@ async function getLiveAircraftStates(options = {}) {
     forceRefresh = false,
   } = options;
 
+  const presetKey = AIRSPACE_PRESETS[preset] ? preset : 'europe';
+  const bbox = AIRSPACE_PRESETS[presetKey];
+  const cachedEntry = presetCache.get(presetKey) || null;
+
   const now = Date.now();
-  const cacheAge = now - lastFetchTimestamp;
+  const cacheAge = cachedEntry ? now - cachedEntry.timestamp : Infinity;
 
   // 1. Check in-memory cache to strictly avoid OpenSky rate limits (10s anonymous limit)
-  if (!forceRefresh && cachedData && cacheAge < CACHE_TTL_MS) {
+  if (!forceRefresh && cachedEntry && cacheAge < CACHE_TTL_MS) {
     return {
-      ...cachedData,
+      ...sliceLiveResponse(cachedEntry.data, limit),
       fromCache: true,
       cacheRemainingSeconds: Math.ceil((CACHE_TTL_MS - cacheAge) / 1000),
     };
@@ -251,7 +271,6 @@ async function getLiveAircraftStates(options = {}) {
 
   // 2. Build OpenSky request URL
   let targetUrl = OPENSKY_API_URL;
-  const bbox = AIRSPACE_PRESETS[preset] || AIRSPACE_PRESETS.europe;
   if (bbox) {
     targetUrl += `?lamin=${bbox.lamin}&lomin=${bbox.lomin}&lamax=${bbox.lamax}&lomax=${bbox.lomax}`;
   }
@@ -284,9 +303,9 @@ async function getLiveAircraftStates(options = {}) {
 
     // Handle OpenSky Rate Limiting (HTTP 429)
     if (response.status === 429) {
-      if (cachedData) {
+      if (cachedEntry) {
         return {
-          ...cachedData,
+          ...sliceLiveResponse(cachedEntry.data, limit),
           fromCache: true,
           rateLimitHit: true,
           warning: 'OpenSky rate limit reached (max 1 request per 10s for anonymous). Serving previous live snapshot.',
@@ -315,8 +334,7 @@ async function getLiveAircraftStates(options = {}) {
         data: [],
         timestamp: new Date().toISOString(),
       };
-      cachedData = emptyResult;
-      lastFetchTimestamp = now;
+      presetCache.set(presetKey, { data: emptyResult, timestamp: now });
       return emptyResult;
     }
 
@@ -324,9 +342,10 @@ async function getLiveAircraftStates(options = {}) {
     // Must have valid latitude & longitude to be displayed on radar
     const validStates = payload.states.filter((st) => st[5] != null && st[6] != null);
 
-    // Transform and limit
+    // Transform up to max cache ceiling so varying ?limit= calls reuse the same snapshot safely
+    const cacheLimit = Math.max(limit, 100);
     const transformed = validStates
-      .slice(0, limit)
+      .slice(0, cacheLimit)
       .map((st) => transformOpenSkyState(st, now));
 
     const result = {
@@ -344,18 +363,17 @@ async function getLiveAircraftStates(options = {}) {
       data: transformed,
     };
 
-    // Update in-memory cache
-    cachedData = result;
-    lastFetchTimestamp = now;
+    // Update in-memory cache for this preset
+    presetCache.set(presetKey, { data: result, timestamp: now });
 
-    return result;
+    return sliceLiveResponse(result, limit);
   } catch (err) {
     clearTimeout(timeoutId);
 
-    // If abort / timeout occurs and we have cache, fallback gracefully
-    if (cachedData) {
+    // If abort / timeout occurs and we have cache for this preset, fallback gracefully
+    if (cachedEntry) {
       return {
-        ...cachedData,
+        ...sliceLiveResponse(cachedEntry.data, limit),
         fromCache: true,
         warning: `Live update failed (${err.message}). Serving last available radar snapshot.`,
       };

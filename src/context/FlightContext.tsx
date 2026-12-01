@@ -11,6 +11,7 @@ import { DEMO_DISRUPTIONS } from '@/data/demo-disruptions';
 import { apiService, getApiBaseUrl, setApiBaseUrl } from '@/services/api';
 
 export type RadarDataMode = 'live' | 'demo';
+export type AirspacePreset = 'india' | 'europe' | 'us_east';
 
 export interface LiveAirspaceMetadata {
   source?: string;
@@ -37,8 +38,8 @@ interface FlightContextType {
   // Live vs Demo Fleet controls
   radarMode: RadarDataMode;
   setRadarMode: (mode: RadarDataMode) => void;
-  airspacePreset: 'europe' | 'us_east';
-  setAirspacePreset: (preset: 'europe' | 'us_east') => void;
+  airspacePreset: AirspacePreset;
+  setAirspacePreset: (preset: AirspacePreset) => void;
   liveMetadata: LiveAirspaceMetadata | null;
 
   // Saved flights watchlist
@@ -98,7 +99,7 @@ const FlightContext = createContext<FlightContextType | undefined>(undefined);
 export function FlightProvider({ children }: { children: React.ReactNode }) {
   // Live vs Demo Fleet controls
   const [radarMode, setRadarMode] = useState<RadarDataMode>('live');
-  const [airspacePreset, setAirspacePreset] = useState<'europe' | 'us_east'>('europe');
+  const [airspacePreset, setAirspacePreset] = useState<AirspacePreset>('india');
   const [liveMetadata, setLiveMetadata] = useState<LiveAirspaceMetadata | null>(null);
 
   const handleSetRadarMode = (mode: RadarDataMode) => {
@@ -107,7 +108,7 @@ export function FlightProvider({ children }: { children: React.ReactNode }) {
     setRadarMode(mode);
   };
 
-  const handleSetAirspacePreset = (preset: 'europe' | 'us_east') => {
+  const handleSetAirspacePreset = (preset: AirspacePreset) => {
     setSelectedAircraft(null);
     setAircraftList([]); // Clear previous airspace targets immediately
     setAirspacePreset(preset);
@@ -149,7 +150,7 @@ export function FlightProvider({ children }: { children: React.ReactNode }) {
 
     try {
       if (targetMode === 'live') {
-        const response = await apiService.getLiveFlights({ preset: airspacePreset });
+        const response = await apiService.getLiveFlights({ preset: airspacePreset, limit: 100 });
         if (response && response.success && Array.isArray(response.data)) {
           // Strictly guarantee only live ADS-B records are set (never demo flights)
           const liveOnly = response.data.filter((f) => f.isLive && !f.isDemo);
@@ -199,7 +200,7 @@ export function FlightProvider({ children }: { children: React.ReactNode }) {
     async function loadInitialOrChangedFlights() {
       try {
         if (radarMode === 'live') {
-          const response = await apiService.getLiveFlights({ preset: airspacePreset });
+          const response = await apiService.getLiveFlights({ preset: airspacePreset, limit: 100 });
           if (!ignore && response && response.success && Array.isArray(response.data)) {
             const liveOnly = response.data.filter((f) => f.isLive && !f.isDemo);
             setAircraftList(liveOnly);

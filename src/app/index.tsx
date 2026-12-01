@@ -7,11 +7,12 @@ import {
   TouchableOpacity,
   TextInput,
   ScrollView,
+  Platform,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { FlightOperationsNotice } from '@/components/common/FlightOperationsNotice';
-import { AircraftRadarView } from '@/components/map/AircraftRadarView';
+import { LiveAircraftMapView } from '@/components/map/LiveAircraftMapView';
 import { MobileMapView } from '@/components/map/MobileMapView';
 import { FlightDetailModal } from '@/components/map/FlightDetailModal';
 import { useFlight } from '@/context/FlightContext';
@@ -38,7 +39,9 @@ export default function RadarMapScreen() {
   const [modalVisible, setModalVisible] = useState(false);
   const [showServerConfig, setShowServerConfig] = useState(false);
   const [customUrlInput, setCustomUrlInput] = useState(serverUrl);
-  const [viewFormat, setViewFormat] = useState<'map' | 'radar'>('map');
+  const [viewFormat, setViewFormat] = useState<'map' | 'live_map'>(
+    Platform.OS === 'web' ? 'live_map' : 'map'
+  );
 
   const handleSelectAircraft = (aircraft: AircraftTelemetry | null) => {
     setSelectedAircraft(aircraft);
@@ -62,7 +65,14 @@ export default function RadarMapScreen() {
 
   return (
     <SafeAreaView style={styles.safeArea}>
-      <View style={styles.container}>
+      <ScrollView
+        style={styles.container}
+        scrollEnabled={viewFormat === 'live_map'}
+        contentContainerStyle={
+          viewFormat === 'map' ? styles.fillContainer : styles.scrollContainer
+        }
+        keyboardShouldPersistTaps="handled"
+      >
         <FlightOperationsNotice
           serverUrl={serverUrl}
           radarMode={radarMode}
@@ -119,7 +129,7 @@ export default function RadarMapScreen() {
           </TouchableOpacity>
         </View>
 
-        {/* View Switcher: GIS Map vs Tactical Radar */}
+        {/* View Switcher: GIS Map vs Live Geographical Aircraft Map */}
         <View style={styles.viewSwitcherBar}>
           <TouchableOpacity
             style={[
@@ -146,22 +156,22 @@ export default function RadarMapScreen() {
           <TouchableOpacity
             style={[
               styles.viewSwitcherBtn,
-              viewFormat === 'radar' && styles.viewSwitcherBtnActive,
+              viewFormat === 'live_map' && styles.viewSwitcherBtnActive,
             ]}
-            onPress={() => setViewFormat('radar')}
+            onPress={() => setViewFormat('live_map')}
           >
             <Ionicons
-              name="radio"
+              name="globe-outline"
               size={14}
-              color={viewFormat === 'radar' ? '#059669' : '#64748B'}
+              color={viewFormat === 'live_map' ? '#0284C7' : '#64748B'}
             />
             <Text
               style={[
                 styles.viewSwitcherText,
-                viewFormat === 'radar' && styles.viewSwitcherTextActive,
+                viewFormat === 'live_map' && styles.viewSwitcherTextActive,
               ]}
             >
-              Tactical Radar (2D)
+              Live Aircraft Map
             </Text>
           </TouchableOpacity>
         </View>
@@ -171,6 +181,24 @@ export default function RadarMapScreen() {
           <View style={styles.liveHeaderCard}>
             <View style={styles.airspaceRow}>
               <Text style={styles.airspaceLabel}>Airspace:</Text>
+              <TouchableOpacity
+                style={[
+                  styles.presetPill,
+                  airspacePreset === 'india' && styles.presetPillActive,
+                ]}
+                onPress={() => setAirspacePreset('india')}
+                disabled={isLoadingFlights}
+              >
+                <Text
+                  style={[
+                    styles.presetPillText,
+                    airspacePreset === 'india' && styles.presetPillTextActive,
+                  ]}
+                >
+                  India & Nearby
+                </Text>
+              </TouchableOpacity>
+
               <TouchableOpacity
                 style={[
                   styles.presetPill,
@@ -316,7 +344,7 @@ export default function RadarMapScreen() {
           </View>
         ) : flightError && aircraftList.length === 0 ? (
           /* Error State */
-          <ScrollView contentContainerStyle={styles.centeredStateContainer}>
+          <ScrollView nestedScrollEnabled contentContainerStyle={styles.centeredStateContainer}>
             <View style={styles.errorIconCircle}>
               <Ionicons name="cloud-offline-outline" size={36} color="#EF4444" />
             </View>
@@ -362,12 +390,18 @@ export default function RadarMapScreen() {
             isLive={radarMode === 'live'}
           />
         ) : (
-          /* Success: Tactical 2D Polar Radar */
-          <AircraftRadarView
+          /* Success: Live Geographical Aircraft Map (OpenStreetMap + Leaflet) */
+          <LiveAircraftMapView
             aircraftList={aircraftList}
-            onSelectAircraft={handleSelectAircraft}
             selectedAircraft={selectedAircraft}
+            onSelectAircraft={handleSelectAircraft}
             onOpenDetails={handleOpenDetailModal}
+            airspacePreset={airspacePreset}
+            isLive={radarMode === 'live'}
+            isRefreshing={isLoadingFlights}
+            liveWarning={liveMetadata?.warning || null}
+            liveFromCache={Boolean(liveMetadata?.fromCache)}
+            airspaceLabel={liveMetadata?.airspace || null}
           />
         )}
 
@@ -377,7 +411,7 @@ export default function RadarMapScreen() {
           visible={modalVisible}
           onClose={handleCloseModal}
         />
-      </View>
+      </ScrollView>
     </SafeAreaView>
   );
 }
@@ -390,6 +424,12 @@ const styles = StyleSheet.create({
   container: {
     flex: 1,
     backgroundColor: '#F8FAFC',
+  },
+  fillContainer: {
+    flex: 1,
+  },
+  scrollContainer: {
+    flexGrow: 1,
   },
   statusBar: {
     flexDirection: 'row',
@@ -677,6 +717,7 @@ const styles = StyleSheet.create({
   airspaceRow: {
     flexDirection: 'row',
     alignItems: 'center',
+    flexWrap: 'wrap',
     gap: 8,
   },
   airspaceLabel: {

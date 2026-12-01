@@ -3,6 +3,7 @@ const assert = require('node:assert');
 const {
   transformOpenSkyState,
   deriveFlightStatus,
+  AIRSPACE_PRESETS,
 } = require('../src/services/openSkyService');
 
 describe('OpenSky ADS-B Telemetry Accuracy & Conflict Resolution', () => {
@@ -236,6 +237,23 @@ describe('OpenSky ADS-B Telemetry Accuracy & Conflict Resolution', () => {
 
       // Genuine OpenSky transponder country is preserved in countryOfRegistration
       assert.strictEqual(result.countryOfRegistration, country);
+    }
+  });
+
+  it('10. Includes India & Nearby airspace bounding box preset covering major Indian airports', () => {
+    const india = AIRSPACE_PRESETS.india;
+    assert.ok(india, 'india preset must exist');
+    assert.strictEqual(india.name, 'India & Nearby Airspace');
+    // Verify Delhi (28.556, 77.100), Mumbai (19.090, 72.866), Kolkata (22.655, 88.447), Bengaluru (13.199, 77.707) fall inside
+    const hubs = [
+      { lat: 28.556, lon: 77.100 },
+      { lat: 19.090, lon: 72.866 },
+      { lat: 22.655, lon: 88.447 },
+      { lat: 13.199, lon: 77.707 },
+    ];
+    for (const hub of hubs) {
+      assert.ok(hub.lat >= india.lamin && hub.lat <= india.lamax);
+      assert.ok(hub.lon >= india.lomin && hub.lon <= india.lomax);
     }
   });
 });

@@ -1,5 +1,15 @@
 [
   {
+    "id": "aud_1796135396717_avkb",
+    "timestamp": "2026-12-01T14:29:56.717Z",
+    "actor": "admin",
+    "action": "ADMIN_LOGIN",
+    "category": "AUTH",
+    "details": "Administrator successfully authenticated into Central Operations Control.",
+    "ip": "::1",
+    "status": "SUCCESS"
+  },
+  {
     "id": "aud_1796055931157_ml0o",
     "timestamp": "2026-11-30T16:25:31.157Z",
     "actor": "admin",

@@ -204,7 +204,7 @@ export const apiService = {
 
   /**
    * Live Flights from OpenSky Network: GET /api/flights/live
-   * @param options optional preset ('europe' | 'us_east') and limit
+   * @param options optional preset ('india' | 'europe' | 'us_east') and limit
    */
   async getLiveFlights(options?: { preset?: string; limit?: number }): Promise<ApiResponse<AircraftTelemetry[]>> {
     const params = new URLSearchParams();
