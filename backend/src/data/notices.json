@@ -1,0 +1,42 @@
+[
+  {
+    "id": "notice-1",
+    "category": "DATA QUALITY",
+    "title": "Aircraft Data Freshness",
+    "message": "Aircraft position data may be delayed, incomplete, or unavailable. Check the last-updated time and data status before interpreting aircraft positions.",
+    "priority": "normal",
+    "active": true,
+    "createdAt": "2026-10-26T00:00:00.000Z",
+    "updatedAt": "2026-10-26T00:00:00.000Z"
+  },
+  {
+    "id": "notice-2",
+    "category": "TRACKING INFO",
+    "title": "Aircraft Visibility",
+    "message": "Aircraft visibility depends on data availability, coverage, and provider limitations. Not all aircraft may appear on the radar.",
+    "priority": "normal",
+    "active": true,
+    "createdAt": "2026-10-26T00:00:00.000Z",
+    "updatedAt": "2026-10-26T00:00:00.000Z"
+  },
+  {
+    "id": "notice-3",
+    "category": "AIRPORT INFO",
+    "title": "Airport Data Information",
+    "message": "Airport information depends on the configured data source. Verify important details with the relevant airport or official source.",
+    "priority": "normal",
+    "active": true,
+    "createdAt": "2026-10-26T00:00:00.000Z",
+    "updatedAt": "2026-10-26T00:00:00.000Z"
+  },
+  {
+    "id": "notice-4",
+    "category": "WEATHER INFO",
+    "title": "Weather Information",
+    "message": "Weather information is for general awareness only. Consult official aviation weather reports for operational decisions.",
+    "priority": "normal",
+    "active": true,
+    "createdAt": "2026-10-26T00:00:00.000Z",
+    "updatedAt": "2026-10-26T00:00:00.000Z"
+  }
+]
