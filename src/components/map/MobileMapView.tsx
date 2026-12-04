@@ -1,5 +1,6 @@
-import React, { useRef, useMemo, useState } from 'react';
+import React, { useEffect, useRef, useMemo, useState } from 'react';
 import {
+  Linking,
   View,
   Text,
   StyleSheet,
@@ -10,12 +11,12 @@ import {
 import { Ionicons } from '@expo/vector-icons';
 import { AircraftTelemetry, FreshnessStatus } from '@/types';
 import { FreshnessIndicator } from '@/components/common/FreshnessIndicator';
+import { LeafletWebViewMap, type LeafletWebViewMapRef } from './LeafletWebViewMap';
 
 // Attempt to load react-native-maps only on native platforms to prevent web bundling failures
 let MapView: any = null;
 let Marker: any = null;
 let Callout: any = null;
-let PROVIDER_GOOGLE: any = null;
 
 if (Platform.OS !== 'web') {
   try {
@@ -23,7 +24,6 @@ if (Platform.OS !== 'web') {
     MapView = MapsModule.default || MapsModule.MapView;
     Marker = MapsModule.Marker;
     Callout = MapsModule.Callout;
-    PROVIDER_GOOGLE = MapsModule.PROVIDER_GOOGLE;
   } catch (e) {
     // Graceful fallback if native binaries are not yet compiled
     MapView = null;
@@ -71,7 +71,12 @@ export function MobileMapView({
   isLive = false,
 }: MobileMapViewProps) {
   const mapRef = useRef<any>(null);
+  const leafletRef = useRef<LeafletWebViewMapRef | null>(null);
+  const prevPresetRef = useRef(airspacePreset);
   const [mapType, setMapType] = useState<'standard' | 'hybrid'>('standard');
+  const [tileLoadError, setTileLoadError] = useState(false);
+
+  const androidZoom = airspacePreset === 'india' ? 5 : 6;
 
   // Filter out any aircraft missing valid coordinates (unknown stays unknown)
   const validAircraft = useMemo(() => {
@@ -115,7 +120,38 @@ export function MobileMapView({
     };
   }, [airspacePreset]);
 
+  useEffect(() => {
+    if (Platform.OS !== 'android' || prevPresetRef.current === airspacePreset) {
+      return;
+    }
+    prevPresetRef.current = airspacePreset;
+    leafletRef.current?.setView(initialRegion.latitude, initialRegion.longitude, androidZoom);
+  }, [airspacePreset, initialRegion, androidZoom]);
+
   const handleFitAllAircraft = () => {
+    if (Platform.OS === 'android') {
+      if (validAircraft.length === 0) return;
+      let minLat = validAircraft[0].latitude!;
+      let maxLat = validAircraft[0].latitude!;
+      let minLon = validAircraft[0].longitude!;
+      let maxLon = validAircraft[0].longitude!;
+      validAircraft.forEach((a) => {
+        if (a.latitude! < minLat) minLat = a.latitude!;
+        if (a.latitude! > maxLat) maxLat = a.latitude!;
+        if (a.longitude! < minLon) minLon = a.longitude!;
+        if (a.longitude! > maxLon) maxLon = a.longitude!;
+      });
+      leafletRef.current?.fitBounds(
+        [
+          [minLat - 0.35, minLon - 0.35],
+          [maxLat + 0.35, maxLon + 0.35],
+        ],
+        52,
+        8
+      );
+      return;
+    }
+
     if (!mapRef.current || validAircraft.length === 0) return;
 
     const coords = validAircraft.map((a) => ({
@@ -130,6 +166,10 @@ export function MobileMapView({
   };
 
   const handleRecenter = () => {
+    if (Platform.OS === 'android') {
+      leafletRef.current?.setView(initialRegion.latitude, initialRegion.longitude, androidZoom);
+      return;
+    }
     if (!mapRef.current) return;
     mapRef.current.animateToRegion(initialRegion, 800);
   };
@@ -143,7 +183,7 @@ export function MobileMapView({
   };
 
   // WEB OR FALLBACK VIEW (When native react-native-maps is not mounted)
-  if (Platform.OS === 'web' || !MapView) {
+  if (Platform.OS === 'web' || (!MapView && Platform.OS !== 'android')) {
     return (
       <View style={styles.webFallbackContainer}>
         <View style={styles.webHeader}>
@@ -211,105 +251,129 @@ export function MobileMapView({
     );
   }
 
-  // NATIVE MOBILE MAP VIEW (iOS & Android)
+  // NATIVE MOBILE MAP VIEW (Android: Leaflet + OSM/Esri WebView; iOS: Apple Maps)
   return (
     <View style={styles.container}>
-      <MapView
-        ref={mapRef}
-        provider={Platform.OS === 'android' ? PROVIDER_GOOGLE : undefined}
-        style={styles.map}
-        initialRegion={initialRegion}
-        mapType={mapType}
-        showsCompass={true}
-        showsScale={true}
-      >
-        {/* Render Airport Hub Pins */}
-        {DEFAULT_MAP_AIRPORTS.map((apt) => (
-          <Marker
-            key={`apt-${apt.iata}`}
-            coordinate={{ latitude: apt.latitude, longitude: apt.longitude }}
-            title={`${apt.iata} — ${apt.name}`}
-            description={`${apt.city}, ${apt.country} (${apt.icao})`}
-            pinColor="#38BDF8"
-          >
-            <View style={styles.airportMarkerBadge}>
-              <Ionicons name="business" size={11} color="#FFFFFF" />
-              <Text style={styles.airportMarkerText}>{apt.iata}</Text>
-            </View>
-          </Marker>
-        ))}
-
-        {/* Render Aircraft Position Markers */}
-        {validAircraft.map((aircraft, index) => {
-          const isSelected = selectedAircraft?.icao24 === aircraft.icao24;
-          const pinColor = getMarkerColor(aircraft);
-          const rotation = aircraft.headingDegrees || 0;
-
-          return (
+      {Platform.OS === 'android' ? (
+        <LeafletWebViewMap
+          ref={leafletRef}
+          markerVariant="gis"
+          aircraftList={validAircraft}
+          selectedAircraft={selectedAircraft}
+          airports={DEFAULT_MAP_AIRPORTS}
+          mapType={mapType}
+          initialCenter={[initialRegion.latitude, initialRegion.longitude]}
+          initialZoom={androidZoom}
+          getGisPinColor={getMarkerColor}
+          onSelectAircraft={onSelectAircraft}
+          onOpenDetails={onOpenDetails}
+          onTileErrorChange={setTileLoadError}
+        />
+      ) : (
+        <MapView
+          ref={mapRef}
+          provider={undefined}
+          style={styles.map}
+          initialRegion={initialRegion}
+          mapType={mapType}
+          showsCompass={true}
+          showsScale={true}
+        >
+          {/* Render Airport Hub Pins */}
+          {DEFAULT_MAP_AIRPORTS.map((apt) => (
             <Marker
-              key={aircraft.icao24 || `ac-${index}`}
-              coordinate={{
-                latitude: aircraft.latitude!,
-                longitude: aircraft.longitude!,
-              }}
-              onPress={() => onSelectAircraft(aircraft)}
-              tracksViewChanges={false}
+              key={`apt-${apt.iata}`}
+              coordinate={{ latitude: apt.latitude, longitude: apt.longitude }}
+              title={`${apt.iata} — ${apt.name}`}
+              description={`${apt.city}, ${apt.country} (${apt.icao})`}
+              pinColor="#38BDF8"
             >
-              <View style={[styles.aircraftPinContainer, isSelected && styles.aircraftPinSelected]}>
-                <View
-                  style={[
-                    styles.aircraftIconCircle,
-                    { backgroundColor: pinColor },
-                    isSelected && { borderColor: '#FFFFFF', borderWidth: 2 },
-                  ]}
-                >
-                  <Ionicons
-                    name="airplane"
-                    size={14}
-                    color="#FFFFFF"
-                    style={{ transform: [{ rotate: `${rotation}deg` }] }}
-                  />
-                </View>
-
-                <View style={styles.aircraftCallsignTag}>
-                  <Text style={styles.aircraftCallsignTagText} numberOfLines={1}>
-                    {aircraft.callsign || aircraft.flightNumber || 'FLT'}
-                  </Text>
-                </View>
+              <View style={styles.airportMarkerBadge}>
+                <Ionicons name="business" size={11} color="#FFFFFF" />
+                <Text style={styles.airportMarkerText}>{apt.iata}</Text>
               </View>
-
-              {Callout && (
-                <Callout
-                  tooltip={false}
-                  onPress={() => {
-                    if (onOpenDetails) onOpenDetails(aircraft);
-                  }}
-                >
-                  <View style={styles.calloutCard}>
-                    <Text style={styles.calloutTitle}>
-                      {aircraft.callsign || aircraft.flightNumber || 'Aircraft'}
-                    </Text>
-                    <Text style={styles.calloutSubtitle}>
-                      ICAO24: {aircraft.icao24?.toUpperCase()} • {aircraft.countryOfRegistration || 'Unknown'}
-                    </Text>
-
-                    <View style={styles.calloutMetricsRow}>
-                      <Text style={styles.calloutMetric}>
-                        Alt: {aircraft.altitudeFeet != null ? `${aircraft.altitudeFeet.toLocaleString()} ft` : 'N/A'}
-                      </Text>
-                      <Text style={styles.calloutMetric}>
-                        Speed: {aircraft.groundSpeedKnots != null ? `${aircraft.groundSpeedKnots} kts` : 'N/A'}
-                      </Text>
-                    </View>
-
-                    <Text style={styles.calloutActionText}>Tap for Full Telemetry Sheet →</Text>
-                  </View>
-                </Callout>
-              )}
             </Marker>
-          );
-        })}
-      </MapView>
+          ))}
+
+          {/* Render Aircraft Position Markers */}
+          {validAircraft.map((aircraft, index) => {
+            const isSelected = selectedAircraft?.icao24 === aircraft.icao24;
+            const pinColor = getMarkerColor(aircraft);
+            const rotation = aircraft.headingDegrees || 0;
+
+            return (
+              <Marker
+                key={aircraft.icao24 || `ac-${index}`}
+                coordinate={{
+                  latitude: aircraft.latitude!,
+                  longitude: aircraft.longitude!,
+                }}
+                onPress={() => onSelectAircraft(aircraft)}
+                tracksViewChanges={false}
+              >
+                <View style={[styles.aircraftPinContainer, isSelected && styles.aircraftPinSelected]}>
+                  <View
+                    style={[
+                      styles.aircraftIconCircle,
+                      { backgroundColor: pinColor },
+                      isSelected && { borderColor: '#FFFFFF', borderWidth: 2 },
+                    ]}
+                  >
+                    <Ionicons
+                      name="airplane"
+                      size={14}
+                      color="#FFFFFF"
+                      style={{ transform: [{ rotate: `${rotation}deg` }] }}
+                    />
+                  </View>
+
+                  <View style={styles.aircraftCallsignTag}>
+                    <Text style={styles.aircraftCallsignTagText} numberOfLines={1}>
+                      {aircraft.callsign || aircraft.flightNumber || 'FLT'}
+                    </Text>
+                  </View>
+                </View>
+
+                {Callout && (
+                  <Callout
+                    tooltip={false}
+                    onPress={() => {
+                      if (onOpenDetails) onOpenDetails(aircraft);
+                    }}
+                  >
+                    <View style={styles.calloutCard}>
+                      <Text style={styles.calloutTitle}>
+                        {aircraft.callsign || aircraft.flightNumber || 'Aircraft'}
+                      </Text>
+                      <Text style={styles.calloutSubtitle}>
+                        ICAO24: {aircraft.icao24?.toUpperCase()} • {aircraft.countryOfRegistration || 'Unknown'}
+                      </Text>
+
+                      <View style={styles.calloutMetricsRow}>
+                        <Text style={styles.calloutMetric}>
+                          Alt: {aircraft.altitudeFeet != null ? `${aircraft.altitudeFeet.toLocaleString()} ft` : 'N/A'}
+                        </Text>
+                        <Text style={styles.calloutMetric}>
+                          Speed: {aircraft.groundSpeedKnots != null ? `${aircraft.groundSpeedKnots} kts` : 'N/A'}
+                        </Text>
+                      </View>
+
+                      <Text style={styles.calloutActionText}>Tap for Full Telemetry Sheet →</Text>
+                    </View>
+                  </Callout>
+                )}
+              </Marker>
+            );
+          })}
+        </MapView>
+      )}
+
+      {Platform.OS === 'android' && tileLoadError && (
+        <View style={styles.tileErrorBadge} pointerEvents="none">
+          <Ionicons name="cloud-offline-outline" size={12} color="#B45309" />
+          <Text style={styles.tileErrorText}>Map tiles unavailable</Text>
+        </View>
+      )}
 
       {/* Map Control Buttons Overlay */}
       <View style={styles.controlsOverlay}>
@@ -337,6 +401,25 @@ export function MobileMapView({
           <Ionicons name="earth" size={18} color={mapType === 'hybrid' ? '#FFFFFF' : '#0F172A'} />
         </TouchableOpacity>
       </View>
+
+      {Platform.OS === 'android' && (
+        <TouchableOpacity
+          style={styles.attributionPill}
+          onPress={() =>
+            Linking.openURL(
+              mapType === 'hybrid'
+                ? 'https://www.esri.com/en-us/legal/overview'
+                : 'https://www.openstreetmap.org/copyright'
+            )
+          }
+        >
+          <Text style={styles.attributionText}>
+            {mapType === 'hybrid'
+              ? 'Imagery © Esri, Maxar, Earthstar Geographics'
+              : '© OpenStreetMap contributors'}
+          </Text>
+        </TouchableOpacity>
+      )}
 
       {/* Bottom Summary Strip */}
       <View style={styles.mapInfoStrip}>
@@ -651,5 +734,40 @@ const styles = StyleSheet.create({
     color: '#64748B',
     fontSize: 11,
     fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace',
+  },
+  tileErrorBadge: {
+    position: 'absolute',
+    top: 16,
+    left: 16,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: 'rgba(255, 251, 235, 0.96)',
+    borderWidth: 1,
+    borderColor: '#FDE68A',
+    borderRadius: 999,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+  },
+  tileErrorText: {
+    color: '#B45309',
+    fontSize: 10,
+    fontWeight: '600',
+  },
+  attributionPill: {
+    position: 'absolute',
+    bottom: 62,
+    right: 16,
+    backgroundColor: 'rgba(255, 255, 255, 0.92)',
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 999,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+  },
+  attributionText: {
+    color: '#475569',
+    fontSize: 9,
+    fontWeight: '600',
   },
 });

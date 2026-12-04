@@ -39,9 +39,8 @@ export default function RadarMapScreen() {
   const [modalVisible, setModalVisible] = useState(false);
   const [showServerConfig, setShowServerConfig] = useState(false);
   const [customUrlInput, setCustomUrlInput] = useState(serverUrl);
-  const [viewFormat, setViewFormat] = useState<'map' | 'live_map'>(
-    Platform.OS === 'web' ? 'live_map' : 'map'
-  );
+  const [viewFormat, setViewFormat] = useState<'map' | 'live_map'>('map');
+  const [isLiveMapInteracting, setIsLiveMapInteracting] = useState(false);
 
   const handleSelectAircraft = (aircraft: AircraftTelemetry | null) => {
     setSelectedAircraft(aircraft);
@@ -63,16 +62,24 @@ export default function RadarMapScreen() {
     }
   };
 
-  return (
-    <SafeAreaView style={styles.safeArea}>
-      <ScrollView
-        style={styles.container}
-        scrollEnabled={viewFormat === 'live_map'}
-        contentContainerStyle={
-          viewFormat === 'map' ? styles.fillContainer : styles.scrollContainer
-        }
-        keyboardShouldPersistTaps="handled"
-      >
+  const renderLiveMap = () => (
+    <LiveAircraftMapView
+      aircraftList={aircraftList}
+      selectedAircraft={selectedAircraft}
+      onSelectAircraft={handleSelectAircraft}
+      onOpenDetails={handleOpenDetailModal}
+      airspacePreset={airspacePreset}
+      isLive={radarMode === 'live'}
+      isRefreshing={isLoadingFlights}
+      liveWarning={liveMetadata?.warning || null}
+      liveFromCache={Boolean(liveMetadata?.fromCache)}
+      airspaceLabel={liveMetadata?.airspace || null}
+      onMapInteractionChange={setIsLiveMapInteracting}
+    />
+  );
+
+  const screenContent = (
+    <>
         <FlightOperationsNotice
           serverUrl={serverUrl}
           radarMode={radarMode}
@@ -136,7 +143,10 @@ export default function RadarMapScreen() {
               styles.viewSwitcherBtn,
               viewFormat === 'map' && styles.viewSwitcherBtnActive,
             ]}
-            onPress={() => setViewFormat('map')}
+            onPress={() => {
+              setIsLiveMapInteracting(false);
+              setViewFormat('map');
+            }}
           >
             <Ionicons
               name="map"
@@ -389,20 +399,20 @@ export default function RadarMapScreen() {
             airspacePreset={airspacePreset}
             isLive={radarMode === 'live'}
           />
+        ) : Platform.OS === 'web' ? (
+          /* Success: Live Geographical Aircraft Map (Web) */
+          renderLiveMap()
         ) : (
-          /* Success: Live Geographical Aircraft Map (OpenStreetMap + Leaflet) */
-          <LiveAircraftMapView
-            aircraftList={aircraftList}
-            selectedAircraft={selectedAircraft}
-            onSelectAircraft={handleSelectAircraft}
-            onOpenDetails={handleOpenDetailModal}
-            airspacePreset={airspacePreset}
-            isLive={radarMode === 'live'}
-            isRefreshing={isLoadingFlights}
-            liveWarning={liveMetadata?.warning || null}
-            liveFromCache={Boolean(liveMetadata?.fromCache)}
-            airspaceLabel={liveMetadata?.airspace || null}
-          />
+          /* Success: Live Geographical Aircraft Map (Native scrollable wrapper outside GIS view) */
+          <ScrollView
+            style={styles.container}
+            scrollEnabled={!isLiveMapInteracting}
+            removeClippedSubviews={false}
+            contentContainerStyle={styles.scrollContainer}
+            keyboardShouldPersistTaps="handled"
+          >
+            {renderLiveMap()}
+          </ScrollView>
         )}
 
         {/* Modal Sheet for Flight Telemetry */}
@@ -411,7 +421,22 @@ export default function RadarMapScreen() {
           visible={modalVisible}
           onClose={handleCloseModal}
         />
-      </ScrollView>
+    </>
+  );
+
+  return (
+    <SafeAreaView style={styles.safeArea}>
+      {Platform.OS === 'web' ? (
+        <ScrollView
+          style={styles.container}
+          contentContainerStyle={styles.scrollContainer}
+          keyboardShouldPersistTaps="handled"
+        >
+          {screenContent}
+        </ScrollView>
+      ) : (
+        <View style={styles.container}>{screenContent}</View>
+      )}
     </SafeAreaView>
   );
 }

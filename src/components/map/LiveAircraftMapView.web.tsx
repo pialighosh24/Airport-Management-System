@@ -87,6 +87,33 @@ function buildAircraftIconHtml(color: string, rotationDeg: number, isSelected: b
   </div>`;
 }
 
+function getSimulatedFlightStage(
+  status: AircraftTelemetry['status']
+): { label: string; percent: number } | null {
+  switch (status) {
+    case 'scheduled':
+      return { label: 'Scheduled', percent: 12 };
+    case 'boarding':
+      return { label: 'Boarding', percent: 22 };
+    case 'departed':
+      return { label: 'Departed', percent: 35 };
+    case 'en_route':
+      return { label: 'En route', percent: 62 };
+    case 'approaching':
+      return { label: 'Approaching', percent: 86 };
+    case 'landed':
+      return { label: 'Landed', percent: 100 };
+    case 'delayed':
+      return { label: 'Delayed', percent: 40 };
+    case 'diverted':
+      return { label: 'Diverted', percent: 75 };
+    case 'cancelled':
+      return { label: 'Cancelled', percent: 0 };
+    default:
+      return null;
+  }
+}
+
 /**
  * Web geographical live aircraft tracking map backed by Leaflet and OpenStreetMap tiles.
  */
@@ -102,10 +129,16 @@ export function LiveAircraftMapView({
   liveFromCache = false,
   airspaceLabel = null,
 }: LiveAircraftMapViewProps) {
-  const { width } = useWindowDimensions();
+  const { width, height } = useWindowDimensions();
   const isCompact = width < 760;
 
+  const mapHeight = isCompact
+    ? Math.max(460, Math.min(620, Math.round(height * 0.64)))
+    : Math.max(540, Math.min(760, Math.round(height - 220)));
+  const listBodyMaxHeight = Math.max(340, mapHeight - 135);
+
   const [viewMode, setViewMode] = useState<'map' | 'list'>('map');
+  const [filtersExpanded, setFiltersExpanded] = useState(true);
   const [callsignQuery, setCallsignQuery] = useState('');
   const [altitudeFilter, setAltitudeFilter] = useState<AltitudeFilterOption>('all');
   const [airborneOnly, setAirborneOnly] = useState(false);
@@ -342,9 +375,53 @@ export function LiveAircraftMapView({
 
   const activeInfoRoute = selectedAircraft ? getRoutePairLabel(selectedAircraft, ' to ') : null;
   const activeSelectedLive = selectedAircraft ? isAircraftLive(selectedAircraft) : false;
+  const simulatedStage =
+    selectedAircraft && !activeSelectedLive
+      ? getSimulatedFlightStage(selectedAircraft.status)
+      : null;
 
-  const filterPanelNode = (
+  const isCompactCollapsedMapFilter = viewMode === 'map' && isCompact && !filtersExpanded;
+  const countSummary = `${
+    viewMode === 'map' ? validMapAircraft.length : filteredAircraft.length
+  } aircraft in view, ${isLive ? 'live OpenSky' : 'simulated'}${
+    viewMode === 'map' && missingCoordsCount > 0
+      ? ` (${missingCoordsCount} without coords hidden)`
+      : ''
+  }${isRefreshing ? ' • updating...' : ''}`;
+
+  const filterPanelNode = isCompactCollapsedMapFilter ? (
+    <TouchableOpacity
+      style={styles.filterCollapsedPill}
+      onPress={() => setFiltersExpanded(true)}
+      accessibilityRole="button"
+      accessibilityLabel="Expand aircraft filters"
+    >
+      <View style={styles.filterCollapsedLeft}>
+        <Ionicons name="options-outline" size={14} color="#0F172A" />
+        <Text style={styles.filterCollapsedTitle}>Filters</Text>
+        {hasActiveFilters && <View style={styles.filterActiveDot} />}
+      </View>
+      <Text style={styles.filterCollapsedCount} numberOfLines={1}>
+        {validMapAircraft.length} in view • {isLive ? 'Live' : 'Demo'}
+      </Text>
+      <Ionicons name="chevron-down" size={15} color="#475569" />
+    </TouchableOpacity>
+  ) : (
     <View style={[styles.filterCard, viewMode === 'list' && styles.filterCardListMode]}>
+      {viewMode === 'map' && isCompact && (
+        <View style={styles.filterCompactHeader}>
+          <Text style={styles.filterCompactTitle}>Search & Filters</Text>
+          <TouchableOpacity
+            style={styles.filterCollapseBtn}
+            onPress={() => setFiltersExpanded(false)}
+            accessibilityLabel="Collapse filters"
+          >
+            <Text style={styles.filterCollapseBtnText}>Hide</Text>
+            <Ionicons name="chevron-up" size={13} color="#475569" />
+          </TouchableOpacity>
+        </View>
+      )}
+
       <View style={styles.filterInputsRow}>
         <View style={styles.filterCol}>
           <Text style={styles.filterLabel}>Callsign</Text>
@@ -406,14 +483,7 @@ export function LiveAircraftMapView({
         )}
       </View>
 
-      <Text style={styles.filterCountText}>
-        {viewMode === 'map' ? validMapAircraft.length : filteredAircraft.length} aircraft in view,{' '}
-        {isLive ? 'live OpenSky' : 'simulated'}
-        {viewMode === 'map' && missingCoordsCount > 0
-          ? ` (${missingCoordsCount} without coords hidden)`
-          : ''}
-        {isRefreshing ? ' • updating...' : ''}
-      </Text>
+      <Text style={styles.filterCountText}>{countSummary}</Text>
     </View>
   );
 
@@ -481,7 +551,7 @@ export function LiveAircraftMapView({
           style={{
             position: 'relative',
             width: '100%',
-            height: isCompact ? 470 : 530,
+            height: mapHeight,
             display: viewMode === 'map' ? 'block' : 'none',
           }}
         >
@@ -496,10 +566,10 @@ export function LiveAircraftMapView({
             ref={stopOverlayPropagation}
             style={{
               position: 'absolute',
-              top: 14,
-              left: 14,
-              width: isCompact ? 'calc(100% - 28px)' : 326,
-              maxWidth: 'calc(100% - 28px)',
+              top: isCompact ? 10 : 14,
+              left: isCompact ? 10 : 14,
+              width: isCompact ? 'calc(100% - 20px)' : 326,
+              maxWidth: isCompact ? 'calc(100% - 20px)' : 'calc(100% - 28px)',
               zIndex: 450,
             }}
           >
@@ -512,7 +582,7 @@ export function LiveAircraftMapView({
               ref={stopOverlayPropagation}
               style={{
                 position: 'absolute',
-                top: isCompact ? 174 : 14,
+                top: isCompact ? (filtersExpanded ? 178 : 56) : 14,
                 left: '50%',
                 transform: 'translateX(-50%)',
                 zIndex: 450,
@@ -532,7 +602,7 @@ export function LiveAircraftMapView({
               ref={stopOverlayPropagation}
               style={{
                 position: 'absolute',
-                top: '54%',
+                top: '56%',
                 left: '50%',
                 transform: 'translate(-50%, -50%)',
                 zIndex: 440,
@@ -568,18 +638,18 @@ export function LiveAircraftMapView({
                 isCompact
                   ? {
                       position: 'absolute',
-                      left: 12,
-                      right: 12,
-                      bottom: 52,
+                      left: 10,
+                      right: 10,
+                      bottom: 42,
                       zIndex: 500,
-                      maxHeight: '58%',
+                      maxHeight: '54%',
                       overflowY: 'auto',
                     }
                   : {
                       position: 'absolute',
                       top: 14,
                       right: 14,
-                      width: 288,
+                      width: 292,
                       maxHeight: 'calc(100% - 62px)',
                       overflowY: 'auto',
                       zIndex: 500,
@@ -612,7 +682,7 @@ export function LiveAircraftMapView({
                         : styles.infoDataPillTextDemo,
                     ]}
                   >
-                    {activeSelectedLive ? 'Live ADS-B' : 'Demo data'}
+                    {activeSelectedLive ? 'Live OpenSky' : 'Demo data'}
                   </Text>
                 </View>
 
@@ -673,6 +743,22 @@ export function LiveAircraftMapView({
                       : `Flight ${selectedAircraft.flightNumber}`}
                 </Text>
 
+                {!activeSelectedLive && activeInfoRoute && simulatedStage && (
+                  <View style={styles.infoStageWrap}>
+                    <View style={styles.infoStageTrack}>
+                      <View
+                        style={[
+                          styles.infoStageFill,
+                          { width: `${simulatedStage.percent}%` },
+                        ]}
+                      />
+                    </View>
+                    <Text style={styles.infoStageLabel}>
+                      {selectedAircraft.status === 'landed' ? '100%' : simulatedStage.label}
+                    </Text>
+                  </View>
+                )}
+
                 {selectedAircraft.airline?.name || selectedAircraft.aircraftModel ? (
                   <Text style={styles.infoIdentityMeta}>
                     {[selectedAircraft.airline?.name, selectedAircraft.aircraftModel]
@@ -703,45 +789,47 @@ export function LiveAircraftMapView({
             </div>
           )}
 
-          {/* Altitude Legend (Bottom-Left) */}
-          <div
-            ref={stopOverlayPropagation}
-            style={{
-              position: 'absolute',
-              bottom: 14,
-              left: 14,
-              zIndex: 450,
-              maxWidth: isCompact ? 'calc(100% - 140px)' : '62%',
-            }}
-          >
-            <View style={styles.legendCard}>
-              <Text style={styles.legendTitle}>Altitude</Text>
-              <View style={styles.legendItemsRow}>
-                {ALTITUDE_LEGEND_ITEMS.map((item) => (
-                  <View key={item.key} style={styles.legendItem}>
-                    <View style={[styles.legendDot, { backgroundColor: item.color }]} />
-                    <Text style={styles.legendItemText}>{item.label}</Text>
-                  </View>
-                ))}
+          {/* Altitude Legend (Bottom-Left; hidden on compact when info popup is open to avoid overlap) */}
+          {(!isCompact || !selectedAircraft) && (
+            <div
+              ref={stopOverlayPropagation}
+              style={{
+                position: 'absolute',
+                bottom: isCompact ? 10 : 14,
+                left: isCompact ? 10 : 14,
+                zIndex: 450,
+                maxWidth: isCompact
+                  ? 'calc(100% - 132px)'
+                  : selectedAircraft
+                    ? 'calc(100% - 376px)'
+                    : '62%',
+              }}
+            >
+              <View style={styles.legendCard}>
+                <Text style={styles.legendTitle}>Altitude</Text>
+                <View style={styles.legendItemsRow}>
+                  {ALTITUDE_LEGEND_ITEMS.map((item) => (
+                    <View key={item.key} style={styles.legendItem}>
+                      <View style={[styles.legendDot, { backgroundColor: item.color }]} />
+                      <Text style={styles.legendItemText}>{item.label}</Text>
+                    </View>
+                  ))}
+                </View>
               </View>
-            </View>
-          </div>
+            </div>
+          )}
 
-          {/* Zoom Controls & Attribution (Bottom-Right) */}
-          <div
-            ref={stopOverlayPropagation}
-            style={{
-              position: 'absolute',
-              bottom: 14,
-              right: 14,
-              zIndex: 450,
-              display: 'flex',
-              flexDirection: 'column',
-              alignItems: 'flex-end',
-              gap: 8,
-            }}
-          >
-            {(!selectedAircraft || isCompact) && (
+          {/* Zoom Controls (kept clear of open infoPanel on desktop; hidden on compact when popup open) */}
+          {(!isCompact || !selectedAircraft) && (
+            <div
+              ref={stopOverlayPropagation}
+              style={{
+                position: 'absolute',
+                bottom: isCompact ? 42 : selectedAircraft ? 14 : 50,
+                right: isCompact ? 10 : selectedAircraft ? 318 : 14,
+                zIndex: 450,
+              }}
+            >
               <View style={styles.zoomControlStack}>
                 <TouchableOpacity
                   style={styles.zoomBtn}
@@ -767,11 +855,22 @@ export function LiveAircraftMapView({
                   <Ionicons name="locate-outline" size={14} color="#0F172A" />
                 </TouchableOpacity>
               </View>
-            )}
+            </div>
+          )}
 
+          {/* OpenStreetMap Attribution (Always visible Bottom-Right) */}
+          <div
+            ref={stopOverlayPropagation}
+            style={{
+              position: 'absolute',
+              bottom: isCompact ? 10 : 14,
+              right: isCompact ? 10 : 14,
+              zIndex: 450,
+            }}
+          >
             <View style={styles.attributionPill}>
               <Text style={styles.attributionText}>
-                OpenStreetMap tiles • Data from{' '}
+                {isCompact ? 'Tiles • Data from ' : 'OpenStreetMap tiles • Data from '}
               </Text>
               <a
                 href="https://www.openstreetmap.org/copyright"
@@ -797,7 +896,7 @@ export function LiveAircraftMapView({
 
         {/* LIST VIEW */}
         {viewMode === 'list' && (
-          <View style={styles.listViewContainer}>
+          <View style={[styles.listViewContainer, { minHeight: mapHeight }]}>
             <View style={styles.listTopBar}>{filterPanelNode}</View>
 
             <View style={styles.tableHeaderRow}>
@@ -810,7 +909,10 @@ export function LiveAircraftMapView({
               <Text style={[styles.tableHeaderCell, styles.colData]}>Data</Text>
             </View>
 
-            <ScrollView style={styles.tableBodyScroll} nestedScrollEnabled>
+            <ScrollView
+              style={[styles.tableBodyScroll, { maxHeight: listBodyMaxHeight }]}
+              nestedScrollEnabled
+            >
               {filteredAircraft.length === 0 ? (
                 <View style={styles.listEmptyState}>
                   <Ionicons name="airplane-outline" size={28} color="#94A3B8" />
@@ -1029,6 +1131,69 @@ const styles = StyleSheet.create({
   filterCardListMode: {
     backgroundColor: '#FFFFFF',
     shadowOpacity: 0.04,
+  },
+  filterCollapsedPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    backgroundColor: 'rgba(255, 255, 255, 0.95)',
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderWidth: 1,
+    borderColor: 'rgba(203, 213, 225, 0.95)',
+    shadowColor: '#0F172A',
+    shadowOffset: { width: 0, height: 3 },
+    shadowOpacity: 0.1,
+    shadowRadius: 8,
+  },
+  filterCollapsedLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  filterCollapsedTitle: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#0F172A',
+  },
+  filterActiveDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+    backgroundColor: '#0284C7',
+  },
+  filterCollapsedCount: {
+    flex: 1,
+    fontSize: 11,
+    color: '#475569',
+    textAlign: 'right',
+    fontWeight: '500',
+  },
+  filterCompactHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  filterCompactTitle: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#0F172A',
+  },
+  filterCollapseBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 6,
+    backgroundColor: '#F1F5F9',
+  },
+  filterCollapseBtnText: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: '#475569',
   },
   filterInputsRow: {
     flexDirection: 'row',
@@ -1272,6 +1437,31 @@ const styles = StyleSheet.create({
     color: '#334155',
     fontWeight: '600',
     marginTop: 4,
+  },
+  infoStageWrap: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginTop: 7,
+    marginBottom: 2,
+  },
+  infoStageTrack: {
+    flex: 1,
+    height: 5,
+    borderRadius: 999,
+    backgroundColor: '#E2E8F0',
+    overflow: 'hidden',
+  },
+  infoStageFill: {
+    height: '100%',
+    borderRadius: 999,
+    backgroundColor: '#3B82F6',
+  },
+  infoStageLabel: {
+    fontSize: 11,
+    color: '#475569',
+    fontWeight: '600',
+    fontVariant: ['tabular-nums'],
   },
   infoIdentityMeta: {
     fontSize: 11,
