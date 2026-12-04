@@ -9,10 +9,12 @@ import {
   TextInput,
   TouchableOpacity,
   View,
+  useWindowDimensions,
 } from 'react-native';
 import MapView, { Marker, Polyline, Region, UrlTile } from 'react-native-maps';
 import { Ionicons } from '@expo/vector-icons';
 import { AircraftTelemetry } from '@/types';
+import { LeafletWebViewMap, type LeafletWebViewMapRef } from './LeafletWebViewMap';
 import {
   ALTITUDE_FILTER_OPTIONS,
   ALTITUDE_LEGEND_ITEMS,
@@ -20,7 +22,6 @@ import {
   LiveAircraftMapViewProps,
   filterAircraftList,
   formatAltitudeLabel,
-  formatCoordinatesLabel,
   formatHeadingLabel,
   formatSpeedLabel,
   getAirspaceViewConfig,
@@ -29,7 +30,6 @@ import {
   getAircraftKey,
   getDisplayCallsign,
   getHeadingTrailStart,
-  getOriginCountryLabel,
   getRoutePairLabel,
   hasValidCoordinates,
   isAircraftLive,
@@ -39,8 +39,12 @@ import {
 
 const OSM_TILE_TEMPLATE = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
 
+interface NativeLiveAircraftMapViewProps extends LiveAircraftMapViewProps {
+  onMapInteractionChange?: (active: boolean) => void;
+}
+
 /**
- * Native iOS/Android geographical live aircraft tracking map with OpenStreetMap tile overlay.
+ * Native iOS/Android geographical live aircraft tracking map backed by OpenStreetMap.
  */
 export function LiveAircraftMapView({
   aircraftList,
@@ -53,14 +57,23 @@ export function LiveAircraftMapView({
   liveWarning = null,
   liveFromCache = false,
   airspaceLabel = null,
-}: LiveAircraftMapViewProps) {
+  onMapInteractionChange,
+}: NativeLiveAircraftMapViewProps) {
+  const { width, height } = useWindowDimensions();
+  const isNarrow = width < 380;
+  const mapHeight = Math.max(480, Math.min(680, Math.round(height * 0.68)));
+  const listScrollMaxHeight = Math.max(320, mapHeight - 110);
+
   const [viewMode, setViewMode] = useState<'map' | 'list'>('map');
+  const [filtersExpanded, setFiltersExpanded] = useState(true);
   const [callsignQuery, setCallsignQuery] = useState('');
   const [altitudeFilter, setAltitudeFilter] = useState<AltitudeFilterOption>('all');
   const [airborneOnly, setAirborneOnly] = useState(false);
   const [altitudePickerOpen, setAltitudePickerOpen] = useState(false);
+  const [tileLoadError, setTileLoadError] = useState(false);
 
   const mapRef = useRef<MapView | null>(null);
+  const leafletRef = useRef<LeafletWebViewMapRef | null>(null);
   const viewConfig = useMemo(() => getAirspaceViewConfig(airspacePreset), [airspacePreset]);
 
   const initialRegion: Region = useMemo(
@@ -73,12 +86,25 @@ export function LiveAircraftMapView({
     [viewConfig]
   );
 
+  const isMapReadyRef = useRef(false);
+  const prevPresetRef = useRef(airspacePreset);
   const regionRef = useRef<Region>(initialRegion);
+  const lastCenteredKeyRef = useRef<string | null>(null);
 
   useEffect(() => {
     regionRef.current = initialRegion;
-    mapRef.current?.animateToRegion(initialRegion, 500);
-  }, [initialRegion]);
+    if (prevPresetRef.current === airspacePreset) {
+      return;
+    }
+    prevPresetRef.current = airspacePreset;
+    if (Platform.OS === 'android') {
+      leafletRef.current?.fitBounds(viewConfig.bounds, 18);
+      return;
+    }
+    if (isMapReadyRef.current) {
+      mapRef.current?.animateToRegion(initialRegion, 500);
+    }
+  }, [airspacePreset, initialRegion, viewConfig]);
 
   const filteredAircraft = useMemo(
     () =>
@@ -110,6 +136,14 @@ export function LiveAircraftMapView({
   };
 
   const handleZoom = (factor: number) => {
+    if (Platform.OS === 'android') {
+      if (factor < 1) {
+        leafletRef.current?.zoomIn();
+      } else {
+        leafletRef.current?.zoomOut();
+      }
+      return;
+    }
     const current = regionRef.current;
     const nextRegion: Region = {
       latitude: current.latitude,
@@ -122,14 +156,85 @@ export function LiveAircraftMapView({
   };
 
   const handleRecenter = () => {
+    if (Platform.OS === 'android') {
+      if (!isLive && validMapAircraft.length > 0) {
+        const anyInIndia = validMapAircraft.some(
+          (ac) => ac.latitude >= 5 && ac.latitude <= 38 && ac.longitude >= 58 && ac.longitude <= 100
+        );
+        if (!anyInIndia) {
+          let minLat = validMapAircraft[0].latitude;
+          let maxLat = validMapAircraft[0].latitude;
+          let minLon = validMapAircraft[0].longitude;
+          let maxLon = validMapAircraft[0].longitude;
+          validMapAircraft.forEach((ac) => {
+            if (ac.latitude < minLat) minLat = ac.latitude;
+            if (ac.latitude > maxLat) maxLat = ac.latitude;
+            if (ac.longitude < minLon) minLon = ac.longitude;
+            if (ac.longitude > maxLon) maxLon = ac.longitude;
+          });
+          leafletRef.current?.fitBounds(
+            [
+              [minLat - 0.5, minLon - 0.5],
+              [maxLat + 0.5, maxLon + 0.5],
+            ],
+            36,
+            6
+          );
+          return;
+        }
+      }
+      leafletRef.current?.fitBounds(viewConfig.bounds, 18);
+      return;
+    }
     regionRef.current = initialRegion;
     mapRef.current?.animateToRegion(initialRegion, 500);
   };
 
+  const selectedKey = selectedAircraft ? getAircraftKey(selectedAircraft) : null;
+
+  useEffect(() => {
+    if (!selectedAircraft || !selectedKey) {
+      lastCenteredKeyRef.current = null;
+      return;
+    }
+    if (viewMode !== 'map' || !hasValidCoordinates(selectedAircraft)) {
+      return;
+    }
+    if (lastCenteredKeyRef.current === selectedKey) {
+      return;
+    }
+    lastCenteredKeyRef.current = selectedKey;
+
+    if (Platform.OS === 'android') {
+      leafletRef.current?.setView(selectedAircraft.latitude, selectedAircraft.longitude);
+      return;
+    }
+    if (isMapReadyRef.current) {
+      const current = regionRef.current;
+      const nextRegion: Region = {
+        latitude: selectedAircraft.latitude,
+        longitude: selectedAircraft.longitude,
+        latitudeDelta: current.latitudeDelta,
+        longitudeDelta: current.longitudeDelta,
+      };
+      regionRef.current = nextRegion;
+      mapRef.current?.animateToRegion(nextRegion, 350);
+    }
+  }, [selectedAircraft, selectedKey, viewMode]);
+
   const handleSelectFromList = (aircraft: AircraftTelemetry) => {
+    lastCenteredKeyRef.current = getAircraftKey(aircraft);
     onSelectAircraft(aircraft);
+    onMapInteractionChange?.(false);
     setViewMode('map');
     if (hasValidCoordinates(aircraft)) {
+      if (Platform.OS === 'android') {
+        setTimeout(() => {
+          leafletRef.current?.invalidateSize();
+          leafletRef.current?.setView(aircraft.latitude, aircraft.longitude, 6);
+        }, 60);
+        return;
+      }
       const nextRegion: Region = {
         latitude: aircraft.latitude,
         longitude: aircraft.longitude,
@@ -144,12 +249,36 @@ export function LiveAircraftMapView({
   const activeInfoRoute = selectedAircraft ? getRoutePairLabel(selectedAircraft, ' to ') : null;
   const activeSelectedLive = selectedAircraft ? isAircraftLive(selectedAircraft) : false;
 
-  const filterPanelNode = (
-    <View style={styles.filterCard}>
+  const isCollapsedMapFilter = viewMode === 'map' && !filtersExpanded;
+  const compactCountText = `${
+    viewMode === 'map' ? validMapAircraft.length : filteredAircraft.length
+  } aircraft in view, ${isLive ? 'live OpenSky' : 'simulated'}${
+    viewMode === 'map' && missingCoordsCount > 0 ? ` (${missingCoordsCount} hidden)` : ''
+  }${isRefreshing ? ' • updating' : ''}`;
+
+  const filterPanelNode = isCollapsedMapFilter ? (
+    <TouchableOpacity
+      style={styles.filterCollapsedPill}
+      onPress={() => setFiltersExpanded(true)}
+      accessibilityRole="button"
+      accessibilityLabel="Expand aircraft filters"
+    >
+      <View style={styles.filterCollapsedLeft}>
+        <Ionicons name="options-outline" size={14} color="#0F172A" />
+        <Text style={styles.filterCollapsedTitle}>Filters</Text>
+        {hasActiveFilters && <View style={styles.filterActiveDot} />}
+      </View>
+      <Text style={styles.filterCollapsedCount} numberOfLines={1}>
+        {validMapAircraft.length} in view • {isLive ? 'Live' : 'Demo'}
+      </Text>
+      <Ionicons name="chevron-down" size={14} color="#475569" />
+    </TouchableOpacity>
+  ) : (
+    <View style={[styles.filterCard, viewMode === 'map' && styles.filterCardMapOverlay]}>
       <View style={styles.filterInputsRow}>
         <View style={styles.filterCol}>
           <Text style={styles.filterLabel}>Callsign</Text>
-          <View style={styles.inputBox}>
+          <View style={[styles.inputBox, viewMode === 'map' && styles.inputBoxCompact]}>
             <TextInput
               style={styles.searchInput}
               value={callsignQuery}
@@ -169,13 +298,13 @@ export function LiveAircraftMapView({
         <View style={styles.filterCol}>
           <Text style={styles.filterLabel}>Altitude</Text>
           <TouchableOpacity
-            style={styles.selectBox}
+            style={[styles.selectBox, viewMode === 'map' && styles.selectBoxCompact]}
             onPress={() => setAltitudePickerOpen(true)}
           >
             <Text style={styles.selectBoxText} numberOfLines={1}>
               {activeAltitudeLabel}
             </Text>
-            <Ionicons name="chevron-down" size={14} color="#475569" />
+            <Ionicons name="chevron-down" size={13} color="#475569" />
           </TouchableOpacity>
         </View>
       </View>
@@ -193,20 +322,26 @@ export function LiveAircraftMapView({
           <Text style={styles.checkboxLabel}>Airborne only</Text>
         </TouchableOpacity>
 
-        {hasActiveFilters && (
-          <TouchableOpacity onPress={handleResetFilters}>
-            <Text style={styles.resetFiltersText}>Reset</Text>
-          </TouchableOpacity>
-        )}
+        <View style={styles.filterRightActions}>
+          {hasActiveFilters && (
+            <TouchableOpacity onPress={handleResetFilters}>
+              <Text style={styles.resetFiltersText}>Reset</Text>
+            </TouchableOpacity>
+          )}
+          {viewMode === 'map' && (
+            <TouchableOpacity
+              style={styles.filterCollapseBtn}
+              onPress={() => setFiltersExpanded(false)}
+              accessibilityLabel="Collapse filters"
+            >
+              <Ionicons name="chevron-up" size={13} color="#475569" />
+            </TouchableOpacity>
+          )}
+        </View>
       </View>
 
-      <Text style={styles.filterCountText}>
-        {viewMode === 'map' ? validMapAircraft.length : filteredAircraft.length} aircraft in view,{' '}
-        {isLive ? 'live OpenSky' : 'simulated'}
-        {viewMode === 'map' && missingCoordsCount > 0
-          ? ` (${missingCoordsCount} without coords hidden)`
-          : ''}
-        {isRefreshing ? ' • updating...' : ''}
+      <Text style={styles.filterCountText} numberOfLines={1}>
+        {compactCountText}
       </Text>
     </View>
   );
@@ -217,7 +352,9 @@ export function LiveAircraftMapView({
       <View style={styles.headerRow}>
         <View style={styles.headerTextCol}>
           <Text style={styles.eyebrowText}>Live map</Text>
-          <Text style={styles.pageTitle}>{viewConfig.title}</Text>
+          <Text style={[styles.pageTitle, isNarrow && styles.pageTitleNarrow]} numberOfLines={2}>
+            {viewConfig.title}
+          </Text>
         </View>
 
         <View style={styles.viewToggleGroup}>
@@ -242,7 +379,10 @@ export function LiveAircraftMapView({
 
           <TouchableOpacity
             style={[styles.viewToggleBtn, viewMode === 'list' && styles.viewToggleBtnActive]}
-            onPress={() => setViewMode('list')}
+            onPress={() => {
+              onMapInteractionChange?.(false);
+              setViewMode('list');
+            }}
           >
             <Ionicons
               name="list-outline"
@@ -263,97 +403,266 @@ export function LiveAircraftMapView({
 
       {/* Main Card */}
       <View style={styles.mainCard}>
-        <View style={styles.listTopBar}>{filterPanelNode}</View>
+        {viewMode === 'list' && <View style={styles.listTopBar}>{filterPanelNode}</View>}
 
-        {viewMode === 'map' ? (
-          <View style={styles.mapContainer}>
-            <MapView
-              ref={mapRef}
-              style={styles.mapView}
-              initialRegion={initialRegion}
-              onRegionChangeComplete={(r) => {
-                regionRef.current = r;
-              }}
-              onPress={() => onSelectAircraft(null)}
-            >
-              <UrlTile urlTemplate={OSM_TILE_TEMPLATE} maximumZ={19} flipY={false} />
+        {(viewMode === 'map' || Platform.OS === 'android') && (
+          <View
+            style={[
+              styles.mapContainer,
+              viewMode === 'map' && { height: mapHeight },
+              Platform.OS === 'android' && viewMode !== 'map' && styles.hiddenMapContainer,
+            ]}
+          >
+            {Platform.OS === 'android' ? (
+              <LeafletWebViewMap
+                ref={leafletRef}
+                markerVariant="live"
+                aircraftList={validMapAircraft}
+                selectedAircraft={selectedAircraft}
+                initialCenter={viewConfig.center}
+                initialZoom={viewConfig.zoom}
+                initialBounds={viewConfig.bounds}
+                visible={viewMode === 'map'}
+                onSelectAircraft={onSelectAircraft}
+                onTileErrorChange={setTileLoadError}
+                onInteractionChange={onMapInteractionChange}
+              />
+            ) : (
+              <MapView
+                ref={mapRef}
+                provider={undefined}
+                style={styles.mapView}
+                initialRegion={initialRegion}
+                userInterfaceStyle="light"
+                loadingEnabled
+                loadingBackgroundColor="#F8FAFC"
+                onMapReady={() => {
+                  isMapReadyRef.current = true;
+                }}
+                onRegionChangeComplete={(r) => {
+                  regionRef.current = r;
+                }}
+                onPress={() => onSelectAircraft(null)}
+              >
+                <UrlTile urlTemplate={OSM_TILE_TEMPLATE} maximumZ={19} flipY={false} />
 
-              {selectedAircraft &&
-                hasValidCoordinates(selectedAircraft) &&
-                selectedAircraft.headingDegrees !== null &&
-                Number.isFinite(selectedAircraft.headingDegrees) && (
-                  <Polyline
-                    coordinates={[
-                      {
-                        latitude: getHeadingTrailStart(
-                          selectedAircraft.latitude,
-                          selectedAircraft.longitude,
-                          selectedAircraft.headingDegrees
-                        )[0],
-                        longitude: getHeadingTrailStart(
-                          selectedAircraft.latitude,
-                          selectedAircraft.longitude,
-                          selectedAircraft.headingDegrees
-                        )[1],
-                      },
-                      {
-                        latitude: selectedAircraft.latitude,
-                        longitude: selectedAircraft.longitude,
-                      },
-                    ]}
-                    strokeColor="#F59E0B"
-                    strokeWidth={2}
-                    lineDashPattern={[6, 5]}
-                  />
-                )}
+                {selectedAircraft &&
+                  hasValidCoordinates(selectedAircraft) &&
+                  selectedAircraft.headingDegrees !== null &&
+                  Number.isFinite(selectedAircraft.headingDegrees) && (
+                    <Polyline
+                      coordinates={[
+                        {
+                          latitude: getHeadingTrailStart(
+                            selectedAircraft.latitude,
+                            selectedAircraft.longitude,
+                            selectedAircraft.headingDegrees
+                          )[0],
+                          longitude: getHeadingTrailStart(
+                            selectedAircraft.latitude,
+                            selectedAircraft.longitude,
+                            selectedAircraft.headingDegrees
+                          )[1],
+                        },
+                        {
+                          latitude: selectedAircraft.latitude,
+                          longitude: selectedAircraft.longitude,
+                        },
+                      ]}
+                      strokeColor="#F59E0B"
+                      strokeWidth={2}
+                      lineDashPattern={[6, 5]}
+                    />
+                  )}
 
-              {validMapAircraft.map((aircraft) => {
-                const isSelected = isSameAircraft(aircraft, selectedAircraft);
-                const color = getAltitudeColor(getAltitudeCategory(aircraft));
-                const rotation =
-                  aircraft.headingDegrees !== null && Number.isFinite(aircraft.headingDegrees)
-                    ? Math.round(aircraft.headingDegrees)
-                    : 0;
+                {validMapAircraft.map((aircraft) => {
+                  const isSelected = isSameAircraft(aircraft, selectedAircraft);
+                  const color = getAltitudeColor(getAltitudeCategory(aircraft));
+                  const rotation =
+                    aircraft.headingDegrees !== null && Number.isFinite(aircraft.headingDegrees)
+                      ? Math.round(aircraft.headingDegrees)
+                      : 0;
 
-                return (
-                  <Marker
-                    key={getAircraftKey(aircraft)}
-                    coordinate={{
-                      latitude: aircraft.latitude,
-                      longitude: aircraft.longitude,
-                    }}
-                    anchor={{ x: 0.5, y: 0.5 }}
-                    onPress={() => onSelectAircraft(aircraft)}
-                    tracksViewChanges={isSelected}
-                  >
-                    <View style={[styles.nativeMarkerWrap, isSelected && styles.nativeMarkerSelected]}>
-                      <Ionicons
-                        name="airplane"
-                        size={isSelected ? 18 : 16}
-                        color={color}
-                        style={{ transform: [{ rotate: `${rotation}deg` }] }}
-                      />
-                    </View>
-                  </Marker>
-                );
-              })}
-            </MapView>
+                  return (
+                    <Marker
+                      key={getAircraftKey(aircraft)}
+                      coordinate={{
+                        latitude: aircraft.latitude,
+                        longitude: aircraft.longitude,
+                      }}
+                      anchor={{ x: 0.5, y: 0.5 }}
+                      onPress={() => onSelectAircraft(aircraft)}
+                      tracksViewChanges={isSelected}
+                    >
+                      <View style={[styles.nativeMarkerWrap, isSelected && styles.nativeMarkerSelected]}>
+                        <Ionicons
+                          name="airplane"
+                          size={isSelected ? 18 : 16}
+                          color={color}
+                          style={{ transform: [{ rotate: `${rotation}deg` }] }}
+                        />
+                      </View>
+                    </Marker>
+                  );
+                })}
+              </MapView>
+            )}
 
-            {/* Bottom-Left Altitude Legend */}
-            <View style={styles.legendCard}>
-              <Text style={styles.legendTitle}>Altitude</Text>
-              <View style={styles.legendItemsRow}>
-                {ALTITUDE_LEGEND_ITEMS.map((item) => (
-                  <View key={item.key} style={styles.legendItem}>
-                    <View style={[styles.legendDot, { backgroundColor: item.color }]} />
-                    <Text style={styles.legendItemText}>{item.label}</Text>
-                  </View>
-                ))}
+            {/* Floating Top Filter Overlay inside Map */}
+            {viewMode === 'map' && (
+              <View
+                style={[
+                  styles.floatingFilterWrap,
+                  width >= 430 && styles.floatingFilterWrapWide,
+                ]}
+                pointerEvents="box-none"
+              >
+                {filterPanelNode}
               </View>
-            </View>
+            )}
 
-            {/* Bottom-Right Zoom & Attribution */}
-            <View style={styles.bottomRightControls}>
+            {Platform.OS === 'android' && tileLoadError && viewMode === 'map' && (
+              <View
+                style={[
+                  styles.tileErrorOverlay,
+                  { top: filtersExpanded ? 114 : 52 },
+                ]}
+                pointerEvents="none"
+              >
+                <View style={styles.tileErrorPill}>
+                  <Ionicons name="cloud-offline-outline" size={12} color="#B45309" />
+                  <Text style={styles.tileErrorText}>
+                    Map tiles temporarily unavailable — aircraft still plotted
+                  </Text>
+                </View>
+              </View>
+            )}
+
+            {validMapAircraft.length === 0 && viewMode === 'map' && (
+              <View style={styles.emptyOverlayWrap} pointerEvents="box-none">
+                <View style={styles.emptyOverlayCard}>
+                  <Ionicons name="airplane-outline" size={20} color="#64748B" />
+                  <Text style={styles.emptyOverlayTitle}>
+                    {hasActiveFilters
+                      ? 'No aircraft match your current filters'
+                      : 'No aircraft with valid coordinates'}
+                  </Text>
+                  {hasActiveFilters && (
+                    <TouchableOpacity style={styles.clearFilterBtn} onPress={handleResetFilters}>
+                      <Text style={styles.clearFilterBtnText}>Reset filters</Text>
+                    </TouchableOpacity>
+                  )}
+                </View>
+              </View>
+            )}
+
+            {/* Selected Aircraft Compact Information Card (Bottom Overlay) */}
+            {selectedAircraft && viewMode === 'map' && (
+              <View style={styles.infoOverlayWrap} pointerEvents="box-none">
+                <View style={styles.infoPanel}>
+                  <View style={styles.infoHeaderRow}>
+                    <View style={styles.infoHeaderLeft}>
+                      <Text style={styles.infoEyebrow}>Callsign</Text>
+                      <View style={styles.infoTitleRow}>
+                        <Text style={styles.infoCallsign} numberOfLines={1}>
+                          {getDisplayCallsign(selectedAircraft)}
+                        </Text>
+                        <View
+                          style={[
+                            styles.infoDataPill,
+                            activeSelectedLive ? styles.infoDataPillLive : styles.infoDataPillDemo,
+                          ]}
+                        >
+                          <Text
+                            style={[
+                              styles.infoDataPillText,
+                              activeSelectedLive
+                                ? styles.infoDataPillTextLive
+                                : styles.infoDataPillTextDemo,
+                            ]}
+                          >
+                            {activeSelectedLive ? 'Live OpenSky' : 'Demo data'}
+                          </Text>
+                        </View>
+                      </View>
+                    </View>
+
+                    <TouchableOpacity
+                      style={styles.infoCloseBtn}
+                      onPress={() => onSelectAircraft(null)}
+                      accessibilityLabel="Close aircraft information"
+                    >
+                      <Ionicons name="close" size={15} color="#475569" />
+                    </TouchableOpacity>
+                  </View>
+
+                  <View style={styles.infoMetricsRow}>
+                    <View style={styles.infoMetricCell}>
+                      <Text style={styles.infoMetricLabel}>Altitude</Text>
+                      <Text style={styles.infoMetricValue} numberOfLines={1}>
+                        {formatAltitudeLabel(selectedAircraft)}
+                      </Text>
+                    </View>
+                    <View style={styles.infoMetricCell}>
+                      <Text style={styles.infoMetricLabel}>Speed</Text>
+                      <Text style={styles.infoMetricValue} numberOfLines={1}>
+                        {formatSpeedLabel(selectedAircraft)}
+                      </Text>
+                    </View>
+                    <View style={styles.infoMetricCellNarrow}>
+                      <Text style={styles.infoMetricLabel}>Heading</Text>
+                      <Text style={styles.infoMetricValue} numberOfLines={1}>
+                        {formatHeadingLabel(selectedAircraft)}
+                      </Text>
+                    </View>
+                  </View>
+
+                  <View style={styles.infoFooterRow}>
+                    <Text style={styles.infoFooterHint} numberOfLines={1}>
+                      {activeInfoRoute
+                        ? activeInfoRoute
+                        : activeSelectedLive
+                          ? `Live ADS-B • ${isAircraftOnGround(selectedAircraft) ? 'On ground' : 'Airborne'}`
+                          : `Flight ${selectedAircraft.flightNumber} • Demo`}
+                    </Text>
+
+                    {onOpenDetails && (
+                      <TouchableOpacity
+                        style={styles.viewDetailsBtn}
+                        onPress={() => onOpenDetails(selectedAircraft)}
+                      >
+                        <Text style={styles.viewDetailsText}>View details</Text>
+                        <Ionicons name="chevron-forward" size={13} color="#2563EB" />
+                      </TouchableOpacity>
+                    )}
+                  </View>
+                </View>
+              </View>
+            )}
+
+            {/* Bottom-Left Altitude Legend (hidden while compact card is open to avoid overlap) */}
+            {!selectedAircraft && (
+              <View style={styles.legendCard}>
+                <Text style={styles.legendTitle}>Altitude</Text>
+                <View style={styles.legendItemsRow}>
+                  {ALTITUDE_LEGEND_ITEMS.map((item) => (
+                    <View key={item.key} style={styles.legendItem}>
+                      <View style={[styles.legendDot, { backgroundColor: item.color }]} />
+                      <Text style={styles.legendItemText}>{item.label}</Text>
+                    </View>
+                  ))}
+                </View>
+              </View>
+            )}
+
+            {/* Bottom-Right Zoom Controls (repositioned cleanly above compact card when open) */}
+            <View
+              style={[
+                styles.zoomWrap,
+                selectedAircraft ? styles.zoomWrapAboveCard : styles.zoomWrapDefault,
+              ]}
+              pointerEvents="box-none"
+            >
               <View style={styles.zoomControlStack}>
                 <TouchableOpacity style={styles.zoomBtn} onPress={() => handleZoom(0.6)}>
                   <Ionicons name="add" size={16} color="#0F172A" />
@@ -367,17 +676,24 @@ export function LiveAircraftMapView({
                   <Ionicons name="locate-outline" size={14} color="#0F172A" />
                 </TouchableOpacity>
               </View>
-
-              <TouchableOpacity
-                style={styles.attributionPill}
-                onPress={() => Linking.openURL('https://www.openstreetmap.org/copyright')}
-              >
-                <Text style={styles.attributionText}>Data from OpenStreetMap</Text>
-              </TouchableOpacity>
             </View>
+
+            {/* Always-Visible Bottom-Right Attribution */}
+            <TouchableOpacity
+              style={[styles.attributionPill, styles.attributionCorner]}
+              onPress={() => Linking.openURL('https://www.openstreetmap.org/copyright')}
+            >
+              <Text style={styles.attributionText}>
+                {Platform.OS === 'android'
+                  ? '© OpenStreetMap contributors'
+                  : 'Data from OpenStreetMap'}
+              </Text>
+            </TouchableOpacity>
           </View>
-        ) : (
-          <View style={styles.listBody}>
+        )}
+
+        {viewMode === 'list' && (
+          <View style={[styles.listBody, { minHeight: Math.max(340, mapHeight - 110) }]}>
             <View style={styles.tableHeaderRow}>
               <Text style={[styles.tableHeaderCell, styles.colCallsign]}>Callsign</Text>
               <Text style={[styles.tableHeaderCell, styles.colRoute]}>
@@ -388,7 +704,10 @@ export function LiveAircraftMapView({
               <Text style={[styles.tableHeaderCell, styles.colData]}>Data</Text>
             </View>
 
-            <ScrollView style={styles.tableScroll} nestedScrollEnabled>
+            <ScrollView
+              style={[styles.tableScroll, { maxHeight: listScrollMaxHeight }]}
+              nestedScrollEnabled
+            >
               {filteredAircraft.length === 0 ? (
                 <View style={styles.listEmptyState}>
                   <Ionicons name="airplane-outline" size={26} color="#94A3B8" />
@@ -440,101 +759,6 @@ export function LiveAircraftMapView({
                 })
               )}
             </ScrollView>
-          </View>
-        )}
-
-        {/* Selected Aircraft Info Card */}
-        {selectedAircraft && viewMode === 'map' && (
-          <View style={styles.infoPanel}>
-            <TouchableOpacity
-              style={styles.infoCloseBtn}
-              onPress={() => onSelectAircraft(null)}
-            >
-              <Ionicons name="close" size={16} color="#475569" />
-            </TouchableOpacity>
-
-            <Text style={styles.infoEyebrow}>Callsign</Text>
-            <Text style={styles.infoCallsign}>{getDisplayCallsign(selectedAircraft)}</Text>
-
-            <View
-              style={[
-                styles.infoDataPill,
-                activeSelectedLive ? styles.infoDataPillLive : styles.infoDataPillDemo,
-              ]}
-            >
-              <Text
-                style={[
-                  styles.infoDataPillText,
-                  activeSelectedLive ? styles.infoDataPillTextLive : styles.infoDataPillTextDemo,
-                ]}
-              >
-                {activeSelectedLive ? 'Live ADS-B' : 'Demo data'}
-              </Text>
-            </View>
-
-            <View style={styles.infoMetricsGrid}>
-              <View style={styles.infoMetricCell}>
-                <Text style={styles.infoMetricLabel}>Altitude</Text>
-                <Text style={styles.infoMetricValue}>
-                  {formatAltitudeLabel(selectedAircraft)}
-                </Text>
-              </View>
-              <View style={styles.infoMetricCell}>
-                <Text style={styles.infoMetricLabel}>Ground speed</Text>
-                <Text style={styles.infoMetricValue}>
-                  {formatSpeedLabel(selectedAircraft)}
-                </Text>
-              </View>
-              <View style={styles.infoMetricCell}>
-                <Text style={styles.infoMetricLabel}>Heading</Text>
-                <Text style={styles.infoMetricValue}>
-                  {formatHeadingLabel(selectedAircraft)}
-                </Text>
-              </View>
-              <View style={styles.infoMetricCell}>
-                <Text style={styles.infoMetricLabel}>Position</Text>
-                <Text style={styles.infoMetricValue}>
-                  {formatCoordinatesLabel(selectedAircraft)}
-                </Text>
-              </View>
-              <View style={styles.infoMetricCell}>
-                <Text style={styles.infoMetricLabel}>ICAO24</Text>
-                <Text style={styles.infoMetricValue}>
-                  {selectedAircraft.icao24 ? selectedAircraft.icao24.toUpperCase() : 'Unavailable'}
-                </Text>
-              </View>
-              <View style={styles.infoMetricCell}>
-                <Text style={styles.infoMetricLabel}>Origin country</Text>
-                <Text style={styles.infoMetricValue}>
-                  {getOriginCountryLabel(selectedAircraft)}
-                </Text>
-              </View>
-            </View>
-
-            <View style={styles.infoDivider} />
-
-            <Text style={styles.infoSectionTitle}>Flight identity</Text>
-            <Text style={styles.infoIdentityMain}>
-              {activeInfoRoute
-                ? activeInfoRoute
-                : selectedAircraft.isLive
-                  ? 'Route unavailable over ADS-B'
-                  : `Flight ${selectedAircraft.flightNumber}`}
-            </Text>
-            <Text style={styles.infoIdentitySub}>
-              {activeSelectedLive
-                ? `${isAircraftOnGround(selectedAircraft) ? 'On ground' : 'Airborne'} • Observed ${selectedAircraft.freshness.ageSeconds}s ago`
-                : 'Simulated schedule record'}
-            </Text>
-
-            {onOpenDetails && (
-              <TouchableOpacity
-                style={styles.openDetailsBtn}
-                onPress={() => onOpenDetails(selectedAircraft)}
-              >
-                <Text style={styles.openDetailsLink}>Open flight details</Text>
-              </TouchableOpacity>
-            )}
           </View>
         )}
       </View>
@@ -636,6 +860,9 @@ const styles = StyleSheet.create({
     color: '#0F172A',
     fontFamily: Platform.OS === 'ios' ? 'Georgia' : 'serif',
   },
+  pageTitleNarrow: {
+    fontSize: 18,
+  },
   viewToggleGroup: {
     flexDirection: 'row',
     backgroundColor: '#FFFFFF',
@@ -669,16 +896,98 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     borderWidth: 1,
     borderColor: '#CBD5E1',
-    overflow: 'hidden',
+    // overflow: 'hidden' breaks Android Google Maps SurfaceView compositing and renders a black box.
+    ...(Platform.OS === 'ios' ? { overflow: 'hidden' as const } : {}),
   },
   listTopBar: {
     padding: 10,
     borderBottomWidth: 1,
     borderBottomColor: '#E2E8F0',
     backgroundColor: '#F8FAFC',
+    borderTopLeftRadius: 11,
+    borderTopRightRadius: 11,
   },
   filterCard: {
     gap: 8,
+  },
+  floatingFilterWrap: {
+    position: 'absolute',
+    top: 10,
+    left: 10,
+    right: 10,
+    zIndex: 25,
+    elevation: 6,
+  },
+  floatingFilterWrapWide: {
+    right: undefined,
+    width: 316,
+  },
+  filterCardMapOverlay: {
+    backgroundColor: 'rgba(255, 255, 255, 0.94)',
+    borderRadius: 12,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    borderWidth: 1,
+    borderColor: '#CBD5E1',
+    shadowColor: '#0F172A',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.12,
+    shadowRadius: 10,
+    elevation: 6,
+    gap: 6,
+  },
+  filterCollapsedPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    backgroundColor: 'rgba(255, 255, 255, 0.95)',
+    borderRadius: 10,
+    paddingHorizontal: 11,
+    paddingVertical: 7,
+    borderWidth: 1,
+    borderColor: '#CBD5E1',
+    shadowColor: '#0F172A',
+    shadowOffset: { width: 0, height: 3 },
+    shadowOpacity: 0.12,
+    shadowRadius: 8,
+    elevation: 6,
+  },
+  filterCollapsedLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  filterCollapsedTitle: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#0F172A',
+  },
+  filterActiveDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+    backgroundColor: '#0284C7',
+  },
+  filterCollapsedCount: {
+    flex: 1,
+    fontSize: 11,
+    color: '#475569',
+    textAlign: 'right',
+    fontWeight: '500',
+  },
+  filterRightActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  filterCollapseBtn: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    width: 22,
+    height: 20,
+    borderRadius: 6,
+    backgroundColor: '#F1F5F9',
   },
   filterInputsRow: {
     flexDirection: 'row',
@@ -686,10 +995,10 @@ const styles = StyleSheet.create({
   },
   filterCol: {
     flex: 1,
-    gap: 3,
+    gap: 2,
   },
   filterLabel: {
-    fontSize: 11,
+    fontSize: 10,
     fontWeight: '600',
     color: '#64748B',
   },
@@ -703,10 +1012,14 @@ const styles = StyleSheet.create({
     backgroundColor: '#FFFFFF',
     paddingHorizontal: 8,
   },
+  inputBoxCompact: {
+    height: 32,
+  },
   searchInput: {
     flex: 1,
     fontSize: 12,
     color: '#0F172A',
+    paddingVertical: 0,
   },
   selectBox: {
     flexDirection: 'row',
@@ -718,6 +1031,10 @@ const styles = StyleSheet.create({
     borderColor: '#CBD5E1',
     backgroundColor: '#FFFFFF',
     paddingHorizontal: 10,
+  },
+  selectBoxCompact: {
+    height: 32,
+    paddingHorizontal: 8,
   },
   selectBoxText: {
     fontSize: 12,
@@ -764,15 +1081,70 @@ const styles = StyleSheet.create({
     color: '#64748B',
   },
   mapContainer: {
-    height: 360,
+    width: '100%',
+    height: 480,
     position: 'relative',
+    backgroundColor: '#E2E8F0',
+  },
+  hiddenMapContainer: {
+    height: 0,
+    opacity: 0,
+    overflow: 'hidden',
   },
   mapView: {
+    width: '100%',
+    height: '100%',
+  },
+  tileErrorOverlay: {
+    position: 'absolute',
+    top: 10,
+    left: 10,
+    right: 10,
+    alignItems: 'center',
+    zIndex: 20,
+    elevation: 5,
+  },
+  tileErrorPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: 'rgba(255, 251, 235, 0.96)',
+    borderWidth: 1,
+    borderColor: '#FDE68A',
+    borderRadius: 999,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+  },
+  tileErrorText: {
+    fontSize: 10,
+    color: '#B45309',
+    fontWeight: '600',
+  },
+  emptyOverlayWrap: {
     position: 'absolute',
     top: 0,
     left: 0,
     right: 0,
     bottom: 0,
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: 20,
+  },
+  emptyOverlayCard: {
+    backgroundColor: 'rgba(255, 255, 255, 0.95)',
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: '#CBD5E1',
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    alignItems: 'center',
+    gap: 6,
+  },
+  emptyOverlayTitle: {
+    fontSize: 12,
+    color: '#334155',
+    fontWeight: '600',
+    textAlign: 'center',
   },
   nativeMarkerWrap: {
     width: 24,
@@ -792,14 +1164,20 @@ const styles = StyleSheet.create({
   legendCard: {
     position: 'absolute',
     left: 10,
-    bottom: 10,
-    right: 120,
+    bottom: 36,
+    maxWidth: '76%',
     backgroundColor: 'rgba(255, 255, 255, 0.94)',
-    borderRadius: 9,
+    borderRadius: 10,
     paddingHorizontal: 10,
     paddingVertical: 7,
     borderWidth: 1,
     borderColor: '#CBD5E1',
+    shadowColor: '#0F172A',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.08,
+    shadowRadius: 8,
+    zIndex: 20,
+    elevation: 5,
   },
   legendTitle: {
     fontSize: 10,
@@ -826,12 +1204,17 @@ const styles = StyleSheet.create({
     fontSize: 10,
     color: '#334155',
   },
-  bottomRightControls: {
+  zoomWrap: {
     position: 'absolute',
     right: 10,
-    bottom: 10,
-    alignItems: 'flex-end',
-    gap: 6,
+    zIndex: 20,
+    elevation: 5,
+  },
+  zoomWrapDefault: {
+    bottom: 38,
+  },
+  zoomWrapAboveCard: {
+    bottom: 164,
   },
   zoomControlStack: {
     backgroundColor: 'rgba(255, 255, 255, 0.96)',
@@ -839,6 +1222,11 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: '#CBD5E1',
     overflow: 'hidden',
+    shadowColor: '#0F172A',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.1,
+    shadowRadius: 6,
+    elevation: 4,
   },
   zoomBtn: {
     width: 32,
@@ -857,6 +1245,13 @@ const styles = StyleSheet.create({
     borderRadius: 999,
     borderWidth: 1,
     borderColor: '#E2E8F0',
+  },
+  attributionCorner: {
+    position: 'absolute',
+    right: 10,
+    bottom: 8,
+    zIndex: 20,
+    elevation: 5,
   },
   attributionText: {
     fontSize: 9,
@@ -950,17 +1345,54 @@ const styles = StyleSheet.create({
     fontSize: 11,
     fontWeight: '700',
   },
+  infoOverlayWrap: {
+    position: 'absolute',
+    left: 10,
+    right: 10,
+    bottom: 32,
+    zIndex: 30,
+    elevation: 8,
+    alignItems: 'flex-start',
+  },
   infoPanel: {
-    padding: 14,
-    borderTopWidth: 1,
-    borderTopColor: '#E2E8F0',
-    backgroundColor: '#FFFFFF',
+    width: '100%',
+    maxWidth: 420,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: '#CBD5E1',
+    backgroundColor: 'rgba(255, 255, 255, 0.96)',
+    shadowColor: '#0F172A',
+    shadowOffset: { width: 0, height: 5 },
+    shadowOpacity: 0.14,
+    shadowRadius: 12,
+    elevation: 8,
+  },
+  infoHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  infoHeaderLeft: {
+    flex: 1,
+    minWidth: 0,
+  },
+  infoTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 7,
+    marginTop: 1,
   },
   infoCloseBtn: {
-    position: 'absolute',
-    top: 10,
-    right: 10,
-    padding: 4,
+    width: 24,
+    height: 24,
+    borderRadius: 12,
+    backgroundColor: '#F1F5F9',
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   infoEyebrow: {
     fontSize: 10,
@@ -968,18 +1400,14 @@ const styles = StyleSheet.create({
     fontWeight: '600',
   },
   infoCallsign: {
-    fontSize: 19,
+    fontSize: 17,
     fontWeight: '700',
     color: '#0F172A',
-    marginTop: 1,
   },
   infoDataPill: {
-    alignSelf: 'flex-start',
-    paddingHorizontal: 7,
+    paddingHorizontal: 6,
     paddingVertical: 2,
     borderRadius: 5,
-    marginTop: 4,
-    marginBottom: 10,
   },
   infoDataPillLive: {
     backgroundColor: '#DCFCE7',
@@ -1001,55 +1429,58 @@ const styles = StyleSheet.create({
   infoDataPillTextDemo: {
     color: '#B45309',
   },
-  infoMetricsGrid: {
+  infoMetricsRow: {
     flexDirection: 'row',
-    flexWrap: 'wrap',
-    rowGap: 8,
-    columnGap: 10,
+    alignItems: 'flex-start',
+    justifyContent: 'space-between',
+    marginTop: 8,
+    gap: 8,
   },
   infoMetricCell: {
-    width: '47%',
+    flex: 1,
+    minWidth: 0,
+  },
+  infoMetricCellNarrow: {
+    flex: 0.85,
+    minWidth: 0,
   },
   infoMetricLabel: {
     fontSize: 10,
     color: '#64748B',
+    fontWeight: '500',
   },
   infoMetricValue: {
     fontSize: 12,
     color: '#0F172A',
     fontWeight: '600',
     marginTop: 1,
+    fontVariant: ['tabular-nums'],
   },
-  infoDivider: {
-    height: 1,
-    backgroundColor: '#E2E8F0',
-    marginVertical: 10,
+  infoFooterRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+    marginTop: 8,
+    paddingTop: 7,
+    borderTopWidth: 1,
+    borderTopColor: '#E2E8F0',
   },
-  infoSectionTitle: {
-    fontSize: 11,
-    fontWeight: '700',
-    color: '#0F172A',
-  },
-  infoIdentityMain: {
-    fontSize: 12,
-    color: '#334155',
-    fontWeight: '600',
-    marginTop: 3,
-  },
-  infoIdentitySub: {
+  infoFooterHint: {
+    flex: 1,
     fontSize: 11,
     color: '#64748B',
-    marginTop: 3,
+    fontWeight: '500',
   },
-  openDetailsBtn: {
-    marginTop: 8,
-    alignSelf: 'flex-start',
+  viewDetailsBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 2,
   },
-  openDetailsLink: {
+  viewDetailsText: {
     fontSize: 12,
     color: '#2563EB',
-    fontWeight: '600',
-    textDecorationLine: 'underline',
+    fontWeight: '700',
   },
   demoBanner: {
     flexDirection: 'row',
